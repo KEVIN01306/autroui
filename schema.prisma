@@ -1,0 +1,1690 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ==============================================================
+// CONTROL DE LÍMITES PERSONALIZADOS POR NEGOCIO (SaaS Directo)
+// ==============================================================
+
+model NegocioLimite {
+  id         String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String @unique @db.Char(36) // Relación 1-a-1 estricta
+
+  // Límites numéricos acordados (Usa -1 para representar "Ilimitado")
+  max_usuarios          Int @default(3)
+  max_sucursales        Int @default(1)
+  max_productos         Int @default(100)
+  max_variantes         Int @default(800)
+  max_vehiculos         Int @default(1000)
+  max_cajas             Int @default(2)
+  max_cuentas_bancarias Int @default(2)
+
+  storage_bytes_used BigInt? @default(0)
+  storage_max_bytes  BigInt? @default(5368709120)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio Negocio @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+
+  @@map("negocio_limites")
+}
+
+// ==============================================================
+// ADICIÓN: GEOGRAFÍA E INTERNACIONALIZACIÓN (GLOBAL)
+// ==============================================================
+
+model Pais {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  codigo_iso String   @unique // Ej: "GT", "MX", "HN", "US"
+  nombre     String   @db.VarChar(100)
+  codigo_tel String   @db.VarChar(10) // Ej: "+502", "+52"
+  moneda_id  String   @db.Char(36)
+  locale     String?  @db.VarChar(10) // Ej: "es-GT", "es-MX", "en-US"
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  moneda          Moneda           @relation(fields: [moneda_id], references: [id])
+  negocios        Negocio[]
+  divisionNivel1s DivisionNivel1[]
+
+  @@map("paises")
+}
+
+// ==============================================================
+// DIVISIONES POLÍTICAS / ADMINISTRATIVAS (UNIVERSAL)
+// Nivel 1: Departamentos (GT, CO), Estados (MX, US), Provincias (ES, AR), Regiones (CL)
+// Nivel 2: Municipios (GT, MX), Ciudades/Condados (US), Cantones (CR), Comunas (CL)
+// ==============================================================
+
+model DivisionNivel1 {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  pais_id    String   @db.Char(36)
+  nombre     String   @db.VarChar(100) // Ej. "Guatemala", "Quetzaltenango", "Jalisco"
+  codigo_iso String?  @db.VarChar(10) // Ej. "GT-GU", "GT-QZ", "MX-JAL"
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  pais               Pais             @relation(fields: [pais_id], references: [id], onDelete: Cascade)
+  divisiones_nivel_2 DivisionNivel2[]
+
+  @@unique([pais_id, nombre])
+  @@map("divisiones_nivel1")
+}
+
+model DivisionNivel2 {
+  id                 String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  division_nivel1_id String   @db.Char(36)
+  nombre             String   @db.VarChar(100) // Ej. "Guatemala", "Mixco", "Villa Nueva"
+  codigo_postal      String?  @db.VarChar(10) // Ej. "01001", "01057", "01064"
+  activo             Boolean  @default(true)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  division_nivel_1 DivisionNivel1 @relation(fields: [division_nivel1_id], references: [id], onDelete: Cascade)
+  sucursales       Sucursal[]
+
+  @@unique([division_nivel1_id, nombre])
+  @@map("divisiones_nivel2")
+}
+
+model Moneda {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  codigo     String   @unique // Ej: "GTQ", "USD", "MXN", "HNL"
+  nombre     String   @db.VarChar(50)
+  simbolo    String   @db.VarChar(10) // Ej: "Q", "$", "L"
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  paises               Pais[]
+  cuentas_bancarias    CuentaBancaria[]
+  transacciones        Transaccion[]
+  transacciones_origen Transaccion[]    @relation("MonedaActual")
+  negocios             Negocio[]
+
+  @@map("monedas")
+}
+
+// ==============================================================
+// 1. NÚCLEO SAAS, MÓDULOS Y AUTENTICACIÓN
+// ==============================================================
+
+model Modulo {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  nombre      String   @unique
+  descripcion String?
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  permisos Permiso[]
+  negocios Negocio[]
+
+  @@map("modulos")
+}
+
+model Permiso {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  modulo_id   String   @db.Char(36)
+  codigo      String   @unique
+  descripcion String?
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  modulo   Modulo    @relation(fields: [modulo_id], references: [id], onDelete: Cascade)
+  roles    Rol[]     @relation("RolPermisos")
+  negocios Negocio[] @relation("NegocioPermisos")
+
+  @@map("permisos")
+}
+
+model Negocio {
+  id                     String    @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  pais_id                String?   @db.Char(36)
+  moneda_id              String?   @db.Char(36)
+  nombre                 String
+  codigo                 String?   @db.VarChar(10)
+  slug                   String    @unique
+  nombre_comercial       String    @db.VarChar(100)
+  wa_id                  String    @unique(map: "wa_id") @db.VarChar(20)
+  nit_rut                String?   @db.VarChar(20)
+  logo_url               String?   @db.Text
+  slogan                 String?   @db.VarChar(255)
+  datos_facturacion_json Json?
+  primary_color          String?   @db.VarChar(7)
+  secondary_color        String?   @db.VarChar(7)
+  instagram_id           String?   @db.VarChar(100)
+  facebook_id            String?   @db.VarChar(100)
+  activo                 Boolean   @default(true)
+  fecha_registro         DateTime? @default(now()) @db.Timestamp(0)
+  created_at             DateTime  @default(now())
+  updated_at             DateTime  @updatedAt
+
+  modulos                  Modulo[]
+  permisos                 Permiso[]                 @relation("NegocioPermisos")
+  sucursales               Sucursal[]
+  usuarios                 Usuario[]
+  clientes                 Cliente[]
+  roles                    Rol[]
+  vehiculos                Vehiculo[]
+  categorias               CategoriaProducto[]
+  productos                Producto[]
+  lotes                    Lote[]
+  ventas                   Venta[]
+  pre_ventas               PreVenta[]
+  servicios                Servicio[]
+  citas                    Cita[]
+  tipos_serv               TipoServicio[]
+  opciones_serv            OpcionServicio[]
+  checklist                ChecklistItem[]
+  proveedores              Proveedor[]
+  cajas                    Caja[]
+  cuentas_bancarias        CuentaBancaria[]
+  categorias_trans_neg     CategoriaTransaccion[]
+  transacciones            Transaccion[]
+  pais                     Pais?                     @relation(fields: [pais_id], references: [id])
+  moneda                   Moneda?                   @relation(fields: [moneda_id], references: [id])
+  negocioLimite            NegocioLimite?
+  medias                   Media[]
+  verificationCodes        VerificationCode[]
+  cotizacions              Cotizacion[]
+  facturas                 Factura[]
+  negocioFacturacionConfig NegocioFacturacionConfig?
+  devoluciones             Devolucion[]
+  varianteProductos        VarianteProducto[]
+
+  @@map("negocios")
+}
+
+model NegocioFacturacionConfig {
+  id         String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String @unique @db.Char(36)
+
+  // Datos Fiscales del Contribuyente (SAT)
+  nit_emisor       String @db.VarChar(20)
+  nombre_emisor    String @db.VarChar(255)
+  nombre_comercial String @db.VarChar(255)
+  afiliacion_iva   String @default("GEN") @db.VarChar(10) // "GEN" (12%) o "PEQ" (5%)
+  tipo_frase       Int    @default(1) // Frase SAT (ej. 1)
+  codigo_escenario Int    @default(2) // Escenario SAT (ej. 2 - Sujeto a Pagos Trimestrales)
+  correo_emisor    String @db.VarChar(150)
+
+  // Credenciales API Digifact
+  fel_username String @db.VarChar(100)
+  fel_password String @db.Text
+  fel_ambiente String @default("TEST") @db.VarChar(10) // "TEST" o "PRODUCCION"
+
+  token_temporal  String?   @db.Text
+  token_expira_at DateTime?
+
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio Negocio @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+
+  @@map("negocio_facturacion_configs")
+}
+
+model Media {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String   @db.Char(36)
+  path       String   @db.Text // Path único en R2: "productos/prod_abc123/img.webp"
+  size_bytes Int // Tamaño exacto del archivo procesado en WebP
+  mime_type  String   @db.VarChar(50) // e.g., "image/webp"
+  created_at DateTime @default(now())
+
+  negocio Negocio @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+
+  @@index([negocio_id])
+  @@map("media")
+}
+
+model Sucursal {
+  id                 String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id         String   @db.Char(36)
+  division_nivel2_id String?  @db.Char(36) // Relación directa con el Municipio/Ciudad
+  nombre             String
+  direccion          String?
+  telefono           String?
+  email              String?
+  activo             Boolean  @default(true)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  codigo_establecimiento String  @default("1") @db.VarChar(10) // "1", "2", "3"...
+  codigo_postal          String? @db.VarChar(10)
+
+  negocio           Negocio                  @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  usuarios          Usuario[]
+  ventas            Venta[]
+  pre_ventas        PreVenta[]
+  servicios         Servicio[]
+  citas             Cita[]
+  lotes             Lote[]
+  cajas             Caja[]
+  cuentas_bancarias SucursalCuentaBancaria[]
+  transacciones     Transaccion[]
+  trasladosOrigen   Traslado[]               @relation("SucursalOrigen")
+  trasladosDestino  Traslado[]               @relation("SucursalDestino")
+  cotizacions       Cotizacion[]
+  facturas          Factura[]
+  division_nivel_2  DivisionNivel2?          @relation(fields: [division_nivel2_id], references: [id], onDelete: SetNull)
+  devoluciones      Devolucion[]
+
+  @@index([negocio_id])
+  @@map("sucursales")
+}
+
+model Session {
+  id               String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  token            String   @unique(map: "token") @db.VarChar(255)
+  fcm_token        String?  @db.VarChar(255)
+  usuario_id       String?  @db.Char(36)
+  cliente_id       String?  @db.Char(36)
+  fecha_expiracion DateTime
+  fecha_creacion   DateTime @default(now())
+  usuario          Usuario? @relation(fields: [usuario_id], references: [id], onDelete: Cascade)
+  cliente          Cliente? @relation(fields: [cliente_id], references: [id], onDelete: Cascade)
+
+  @@unique([usuario_id])
+  @@unique([cliente_id])
+  @@index([usuario_id])
+  @@index([cliente_id])
+  @@map("sessions")
+}
+
+// ==============================================================
+// 2. IDENTIDAD Y ACCESO (IAM)
+// ==============================================================
+
+model Usuario {
+  id            String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id    String   @db.Char(36)
+  sucursal_id   String?  @db.Char(36)
+  avatar_url    String?  @db.Text
+  email         String?
+  password_hash String?
+  nombre        String
+  apellido      String?
+  dpi           String?
+  nit           String?
+  telefono      String
+  pin_caja      String?  @db.Text
+  pin_modelo    String?  @db.Text
+  pin_sucursal  String?  @db.Text
+  verificado    Boolean  @default(false)
+  activo        Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  negocio  Negocio   @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  sucursal Sucursal? @relation(fields: [sucursal_id], references: [id], onDelete: SetNull)
+  roles    Rol[]     @relation("UsuarioRoles")
+  sessions Session?
+
+  // Relaciones inversas corregidas
+  servicios_mecanico      ServicioVehiculo[] @relation(name: "ServicioMecanico")
+  ventas_vendedor         Venta[]            @relation(name: "VentaVendedor")
+  trasladosCreados        Traslado[]         @relation(name: "TrasladosCreados")
+  trasladosRecibidos      Traslado[]         @relation(name: "TrasladosRecibidos")
+  servicios_recepcionista Servicio[]         @relation(name: "ServicioRecepcionista")
+  ventas_autorizadas      Venta[]            @relation("VentaAutorizador")
+  pre_ventas              PreVenta[]         @relation("PreVentaUsuario")
+  transacciones_hechas    Transaccion[]      @relation("TransaccionesUsuario")
+  cotizacions             Cotizacion[]
+  corteCajas              CorteCaja[]
+  facturas                Factura[]
+  devoluciones            Devolucion[]       @relation("DevolucionesAtendidas")
+
+  @@unique([negocio_id, email])
+  @@unique([negocio_id, dpi])
+  @@index([negocio_id])
+  @@map("usuarios")
+}
+
+model Cliente {
+  id            String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  nombre        String
+  apellido      String?
+  telefono      String?
+  email         String?
+  password_hash String?
+  nit           String?
+  dpi           String?
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  negocios    Negocio[]
+  vehiculos   Vehiculo[]
+  citas       Cita[]       @relation("CitaCliente")
+  servicios   Servicio[]   @relation("ServicioCliente")
+  ventas      Venta[]      @relation("VentaCliente")
+  pre_ventas  PreVenta[]   @relation("PreVentaCliente")
+  cotizacions Cotizacion[]
+  facturas    Factura[]
+  sessions    Session?
+
+  @@unique([dpi])
+  @@index([nit])
+  @@index([telefono])
+  @@map("clientes")
+}
+
+model Rol {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String   @db.Char(36)
+  nombre      String
+  descripcion String?
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  negocio  Negocio   @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  permisos Permiso[] @relation("RolPermisos")
+  usuarios Usuario[] @relation("UsuarioRoles")
+
+  @@unique([negocio_id, nombre])
+  @@map("roles")
+}
+
+// ==============================================================
+// 3. CATÁLOGOS MAESTROS (GLOBALES)
+// ==============================================================
+
+model Marca {
+  id         String     @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  marca      String     @unique
+  activo     Boolean    @default(true)
+  created_at DateTime   @default(now())
+  updated_at DateTime   @updatedAt
+  modelos    Modelo[]
+  Productos  Producto[]
+
+  @@map("marcas")
+}
+
+model Linea {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  linea      String   @unique
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+  modelos    Modelo[]
+
+  @@map("lineas")
+}
+
+model Cilindrada {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  cilindrada Int      @unique
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+  modelos    Modelo[]
+
+  @@map("cilindradas")
+}
+
+model Modelo {
+  id               String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  modelo           String   @unique
+  anio             Int
+  marca_id         String   @db.Char(36)
+  linea_id         String   @db.Char(36)
+  cilindrada_id    String   @db.Char(36)
+  vehiculo_tipo_id String?  @db.Char(36)
+  activo           Boolean  @default(true)
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  marca         Marca         @relation(fields: [marca_id], references: [id])
+  linea         Linea         @relation(fields: [linea_id], references: [id])
+  cilindrada    Cilindrada    @relation(fields: [cilindrada_id], references: [id])
+  vehiculo_tipo VehiculoTipo? @relation(fields: [vehiculo_tipo_id], references: [id])
+  vehiculos     Vehiculo[]
+
+  @@map("modelos")
+}
+
+// ==============================================================
+// 4. OPERATIVA DE TALLER
+// ==============================================================
+
+model Vehiculo {
+  id               String                 @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id       String                 @db.Char(36)
+  placa            String
+  modelo_id        String                 @db.Char(36)
+  avatar_url       String?                @db.Text
+  calcomania_url   String?                @db.Text
+  vehiculo_tipo_id String                 @db.Char(36)
+  cliente_id       String?                @db.Char(36)
+  activo           Boolean                @default(true)
+  created_at       DateTime               @default(now())
+  updated_at       DateTime               @updatedAt
+  estado           EstadoServicioVehiculo @default(DISPONIBLE)
+
+  negocio          Negocio            @relation(fields: [negocio_id], references: [id])
+  modelo           Modelo             @relation(fields: [modelo_id], references: [id])
+  cliente          Cliente?           @relation(fields: [cliente_id], references: [id])
+  vehiculo_tipo    VehiculoTipo       @relation(fields: [vehiculo_tipo_id], references: [id])
+  servicioVehiculo ServicioVehiculo[]
+  citas            Cita[]
+  cotizacions      Cotizacion[]
+
+  @@unique([negocio_id, placa])
+  @@map("vehiculos")
+}
+
+model VehiculoTipo {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  tipo       String   @unique
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  vehiculos Vehiculo[]
+  modelos   Modelo[]
+
+  @@map("vehiculo_tipos")
+}
+
+model Cita {
+  id                String     @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id        String     @db.Char(36)
+  sucursal_id       String     @db.Char(36)
+  cliente_id        String?    @db.Char(36)
+  vehiculo_id       String?    @db.Char(36)
+  tipo_servicio_id  String     @db.Char(36)
+  nombre_contacto   String
+  telefono_contacto String
+  placa             String?
+  descripcion       String?    @db.Text
+  fecha_cita        DateTime
+  hora_cita         String
+  estado            EstadoCita @default(PENDIENTE)
+  activo            Boolean    @default(true)
+  created_at        DateTime   @default(now())
+  updated_at        DateTime   @updatedAt
+
+  negocio       Negocio      @relation(fields: [negocio_id], references: [id])
+  sucursal      Sucursal     @relation(fields: [sucursal_id], references: [id])
+  cliente       Cliente?     @relation("CitaCliente", fields: [cliente_id], references: [id])
+  vehiculo      Vehiculo?    @relation(fields: [vehiculo_id], references: [id])
+  tipo_servicio TipoServicio @relation(fields: [tipo_servicio_id], references: [id])
+
+  @@index([negocio_id])
+  @@map("citas")
+}
+
+model Servicio {
+  id                String       @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id        String       @db.Char(36)
+  sucursal_id       String       @db.Char(36)
+  cliente_id        String?      @db.Char(36)
+  tipo_servicio_id  String?      @db.Char(36)
+  recepcionista_id  String?      @db.Char(36)
+  descripcion       String?      @db.Text
+  diagnostico       String?      @db.Text
+  observaciones     String?      @db.Text
+  firma_entrada     String?      @db.Text
+  firma_salida      String?      @db.Text
+  fecha_entrada     DateTime     @default(now())
+  fecha_salida      DateTime?
+  subtotal          Decimal      @default(0.00) @db.Decimal(14, 2)
+  total             Decimal      @default(0.00) @db.Decimal(14, 2)
+  documento_extra   String?      @db.VarChar(20)
+  nombre_extra      String?      @db.VarChar(255)
+  numero_extra      String?      @db.VarChar(20)
+  activo            Boolean      @default(true)
+  efectivo_recibido Decimal?     @db.Decimal(14, 2)
+  vuelto            Decimal?     @db.Decimal(14, 2)
+  MetodoPago        MetodoPago?  @default(EFECTIVO)
+  servicio_tipo     ServicioTipo @default(VEHICULO)
+  created_at        DateTime     @default(now())
+  updated_at        DateTime     @updatedAt
+
+  negocio       Negocio       @relation(fields: [negocio_id], references: [id])
+  sucursal      Sucursal      @relation(fields: [sucursal_id], references: [id])
+  cliente       Cliente?      @relation(name: "ServicioCliente", fields: [cliente_id], references: [id])
+  recepcionista Usuario?      @relation(name: "ServicioRecepcionista", fields: [recepcionista_id], references: [id])
+  tipo_servicio TipoServicio? @relation(fields: [tipo_servicio_id], references: [id])
+
+  servicioVehiculo         ServicioVehiculo?          @relation(name: "ServicioServicioVehiculo")
+  imagenes                 Imagen[]
+  checklist                ChecklistRespuesta[]
+  tareas                   ServicioTarea[]
+  repuestos                ServicioRepuesto[]
+  ServicioRepuestoCliente  ServicioRepuestoCliente[]
+  CambiosSiguienteServicio CambiosSiguienteServicio[]
+  cotizacion               Cotizacion?
+  servicioReparacion       ServicioReparacion[]
+  servicioCustodia         ServicioCustodia[]
+  facturas                 Factura[]
+
+  @@map("servicios")
+}
+
+model ServicioReparacion {
+  id            String    @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id   String    @db.Char(36)
+  descripcion   String?   @db.Text
+  firma_entrada String?   @db.Text
+  firma_salida  String?   @db.Text
+  fecha_entrada DateTime  @default(now())
+  fecha_salida  DateTime?
+  total         Decimal   @default(0.00) @db.Decimal(14, 2)
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  servicio                    Servicio                     @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+  servicioRepuestos           ServicioRepuesto[]
+  servicioReparacionRepuestos ServicioReparacionRepuesto[]
+  facturaDetalles             FacturaDetalle[]
+
+  @@map("reparacion_servicio")
+}
+
+model ServicioCustodia {
+  id            String    @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id   String    @db.Char(36)
+  descripcion   String?   @db.Text
+  firma_salida  String?   @db.Text
+  fecha_entrada DateTime  @default(now())
+  fecha_salida  DateTime?
+  total         Decimal   @default(0.00) @db.Decimal(14, 2)
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  servicio        Servicio         @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+  facturaDetalles FacturaDetalle[]
+
+  @@map("custodia_servicio")
+}
+
+model ServicioVehiculo {
+  id                 String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id        String   @unique @db.Char(36)
+  vehiculo_id        String   @db.Char(36)
+  mecanico_id        String?  @db.Char(36)
+  kilometraje        Int
+  proximoKilometraje Int?
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  estado   EstadoServicioVehiculo @default(RECEPCION)
+  servicio Servicio               @relation(name: "ServicioServicioVehiculo", fields: [servicio_id], references: [id], onDelete: Cascade)
+  vehiculo Vehiculo               @relation(fields: [vehiculo_id], references: [id], onDelete: Cascade)
+  mecanico Usuario?               @relation(name: "ServicioMecanico", fields: [mecanico_id], references: [id], onDelete: Cascade)
+
+  @@map("servicio_vehiculo")
+}
+
+model TipoServicio {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String   @db.Char(36)
+  nombre      String
+  precio_base Decimal  @default(0.00) @db.Decimal(12, 2)
+  checklist   Boolean  @default(true)
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  negocio            Negocio              @relation(fields: [negocio_id], references: [id])
+  opciones           TipoServicioOpcion[]
+  servicios          Servicio[]
+  citas              Cita[]
+  cotizacionDetalles CotizacionDetalle[]
+  facturaDetalles    FacturaDetalle[]
+
+  @@map("tipos_servicio")
+}
+
+model OpcionServicio {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String   @db.Char(36)
+  nombre      String
+  descripcion String?
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  negocio Negocio              @relation(fields: [negocio_id], references: [id])
+  tipos   TipoServicioOpcion[]
+
+  @@map("opciones_servicio")
+}
+
+model TipoServicioOpcion {
+  tipo_servicio_id   String   @db.Char(36)
+  opcion_servicio_id String   @db.Char(36)
+  orden              Int      @default(0)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  tipo_servicio   TipoServicio   @relation(fields: [tipo_servicio_id], references: [id], onDelete: Cascade)
+  opcion_servicio OpcionServicio @relation(fields: [opcion_servicio_id], references: [id], onDelete: Cascade)
+
+  @@id([tipo_servicio_id, opcion_servicio_id])
+  @@map("tipo_servicio_opciones")
+}
+
+model ServicioRepuestoCliente {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id String   @db.Char(36)
+  repuesto    String   @db.Text
+  cantidad    Int
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  servicio Servicio @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+
+  @@map("servicio_repuestos_cliente")
+}
+
+// ==============================================================
+// 5. COMPONENTES DE SERVICIO
+// ==============================================
+
+model ChecklistItem {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String   @db.Char(36)
+  nombre     String
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio    Negocio              @relation(fields: [negocio_id], references: [id])
+  respuestas ChecklistRespuesta[]
+
+  @@map("checklist_items")
+}
+
+model ChecklistRespuesta {
+  id                String          @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  checklist_item_id String          @db.Char(36)
+  servicio_id       String          @db.Char(36)
+  estado            EstadoChecklist @default(OPTIMO)
+  observaciones     String?
+  created_at        DateTime        @default(now())
+  updated_at        DateTime        @updatedAt
+
+  servicio       Servicio      @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+  checklist_item ChecklistItem @relation(fields: [checklist_item_id], references: [id], onDelete: Cascade)
+
+  @@unique([servicio_id, checklist_item_id])
+  @@map("checklist_respuestas")
+}
+
+model ServicioTarea {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id String   @db.Char(36)
+  nombre      String
+  completado  Boolean  @default(false)
+  observacion String?
+  extra       Boolean  @default(false)
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  servicio Servicio @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+
+  @@map("servicio_tareas")
+}
+
+// ==============================================================
+// 6. INVENTARIO (LOTES)
+// ==============================================================
+
+model Proveedor {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String   @db.Char(36)
+  nombre     String
+  contacto   String?  @db.VarChar(100)
+  telefono   String   @db.VarChar(20)
+  email      String?  @db.VarChar(100)
+  nit        String?  @db.VarChar(20)
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio            Negocio             @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  lotes              Lote[]
+  devolucionDetalles DevolucionDetalle[]
+
+  @@unique([negocio_id, nombre])
+  @@index([negocio_id])
+  @@map("proveedores")
+}
+
+model CategoriaProducto {
+  id                 String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id         String?  @db.Char(36)
+  categoria          String
+  default_categoria  Boolean  @default(false)
+  activo             Boolean  @default(true)
+  categoria_padre_id String?  @db.Char(36)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  categoria_padre CategoriaProducto?  @relation("CategoriaHijos", fields: [categoria_padre_id], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  subcategorias   CategoriaProducto[] @relation("CategoriaHijos")
+  negocio         Negocio?            @relation(fields: [negocio_id], references: [id])
+  productos       Producto[]
+
+  @@unique([negocio_id, categoria])
+  @@map("categorias_producto")
+}
+
+model Producto {
+  id           String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id   String   @db.Char(36)
+  sku          String?  @db.VarChar(100)
+  correlativo  String?  @db.VarChar(20)
+  categoria_id String   @db.Char(36)
+  marca_id     String?  @db.Char(36)
+  nombre       String   @db.VarChar(100)
+  descripcion  String?  @db.Text
+  activo       Boolean  @default(true)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  negocio           Negocio            @relation(fields: [negocio_id], references: [id])
+  categoria         CategoriaProducto  @relation(fields: [categoria_id], references: [id])
+  marca             Marca?             @relation(fields: [marca_id], references: [id])
+  variantes         VarianteProducto[]
+  productoAtributos ProductoAtributo[]
+
+  imagenes ImagenProducto[]
+
+  @@unique([negocio_id, sku])
+  @@map("productos")
+}
+
+model ImagenProducto {
+  id           String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  producto_id  String   @db.Char(36)
+  url          String   @db.Text
+  descripcion  String?  @db.VarChar(255)
+  es_principal Boolean  @default(false)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  producto Producto @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+
+  variantes VarianteProducto[]
+
+  @@index([producto_id])
+  @@map("imagenes_producto")
+}
+
+model Atributo {
+  id         String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String   @db.Char(36)
+  nombre     String // Ej. "Viscosidad", "Talla", "Medida"
+  activo     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  valores           ValorAtributo[]
+  productoAtributos ProductoAtributo[]
+
+  @@unique([negocio_id, nombre])
+  @@map("atributos")
+}
+
+model ProductoAtributo {
+  producto_id String   @db.Char(36)
+  atributo_id String   @db.Char(36)
+  orden       Int      @default(0)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  producto Producto @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+  atributo Atributo @relation(fields: [atributo_id], references: [id], onDelete: Cascade)
+
+  @@id([producto_id, atributo_id])
+  @@map("producto_atributos")
+}
+
+model VarianteProducto {
+  id              String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  producto_id     String   @db.Char(36)
+  negocio_id      String?  @db.Char(36)
+  imagen_id       String?  @db.Char(36)
+  sku             String   @db.VarChar(100)
+  correlativo     String?  @db.VarChar(20)
+  codigo_barras   String?
+  qr_codigo       String?
+  precio_sugerido Decimal  @db.Decimal(12, 2)
+  stock_total     Int      @default(0)
+  activo          Boolean  @default(true)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  producto           Producto            @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+  imagen             ImagenProducto?     @relation(fields: [imagen_id], references: [id], onDelete: SetNull)
+  valores            ValorAtributo[]
+  lotes              Lote[]
+  repuestos          ServicioRepuesto[]
+  venta_detalles     VentaDetalle[]
+  pre_venta_detalles PreVentaDetalle[]
+  cotizacionDetalles CotizacionDetalle[]
+  facturaDetalles    FacturaDetalle[]
+  devolucionDetalles DevolucionDetalle[]
+  negocio            Negocio?            @relation(fields: [negocio_id], references: [id])
+
+  @@unique([producto_id, sku])
+  @@unique([negocio_id, correlativo])
+  @@unique([negocio_id, codigo_barras])
+  @@unique([negocio_id, qr_codigo])
+  @@index([producto_id])
+  @@map("variantes_producto")
+}
+
+model ValorAtributo {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  atributo_id String   @db.Char(36)
+  valor       String // Ej. "10W-40", "M", "120/70-17"
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  atributo  Atributo           @relation(fields: [atributo_id], references: [id], onDelete: Cascade)
+  variantes VarianteProducto[] // Relación Many-to-Many implícita con variantes
+
+  @@unique([atributo_id, valor])
+  @@map("valores_atributos")
+}
+
+model Lote {
+  id                String    @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  variante_id       String    @db.Char(36) // Cambiado de producto_id a variante_id
+  negocio_id        String    @db.Char(36)
+  sucursal_id       String    @db.Char(36)
+  proveedor_id      String    @db.Char(36) // ¡Obligatorio para la trazabilidad!
+  codigo_lote       String? // El código asignado a esta tanda de ingreso
+  cantidad_inicial  Int // Para auditorías
+  cantidad_actual   Int
+  costo_compra      Decimal   @db.Decimal(14, 4)
+  precio_venta      Decimal   @db.Decimal(12, 2) // Permite cambiar el precio real por lote si suben los costos
+  fecha_ingreso     DateTime  @default(now())
+  fecha_vencimiento DateTime? // Opcional (útil para químicos o aditivos)
+  activo            Boolean   @default(true)
+  created_at        DateTime  @default(now())
+  updated_at        DateTime  @updatedAt
+
+  variante  VarianteProducto @relation(fields: [variante_id], references: [id], onDelete: Cascade)
+  negocio   Negocio          @relation(fields: [negocio_id], references: [id])
+  sucursal  Sucursal         @relation(fields: [sucursal_id], references: [id])
+  proveedor Proveedor        @relation(fields: [proveedor_id], references: [id])
+
+  repuestos          ServicioRepuesto[]
+  detalles           VentaDetalle[]
+  detallesTraslado   DetalleTraslado[]
+  devolucionDetalles DevolucionDetalle[]
+
+  @@index([variante_id])
+  @@index([proveedor_id])
+  @@map("lotes")
+}
+
+model ServicioRepuesto {
+  id                     String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id            String?  @db.Char(36)
+  servicio_reparacion_id String?  @db.Char(36)
+  lote_id                String?  @db.Char(36)
+  variante_id            String   @db.Char(36)
+  cantidad               Int
+  precio_venta           Decimal  @db.Decimal(14, 2)
+  costo                  Decimal? @db.Decimal(14, 4)
+  activo                 Boolean  @default(true)
+  created_at             DateTime @default(now())
+  updated_at             DateTime @updatedAt
+
+  servicio            Servicio?           @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+  servicio_reparacion ServicioReparacion? @relation(fields: [servicio_reparacion_id], references: [id], onDelete: Cascade)
+  lote                Lote?               @relation(fields: [lote_id], references: [id])
+  variante            VarianteProducto    @relation(fields: [variante_id], references: [id])
+
+  @@index([variante_id])
+  @@map("servicio_repuestos")
+}
+
+model ServicioReparacionRepuesto {
+  id                     String              @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_reparacion_id String              @db.Char(36)
+  descripccion           String              @db.Text
+  cantidad               Int
+  instrucciones          String              @db.Text
+  entregado              Boolean             @default(false)
+  procedencia            ProcedenciaRepuesto @default(CLIENTE)
+  created_at             DateTime            @default(now())
+  updated_at             DateTime            @updatedAt
+
+  servicio_reparacion ServicioReparacion @relation(fields: [servicio_reparacion_id], references: [id], onDelete: Cascade)
+}
+
+model CambiosSiguienteServicio {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id String   @db.Char(36)
+  item        String   @db.VarChar(100)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  servicio Servicio @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+
+  @@map("cambios_siguiente_servicio")
+}
+
+model Traslado {
+  id             String         @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  consecutivo    Int            @unique @default(autoincrement())
+  origen_id      String         @db.Char(36)
+  destino_id     String         @db.Char(36)
+  creador_id     String         @db.Char(36)
+  recibidor_id   String?        @db.Char(36)
+  estado         EstadoTraslado @default(PENDIENTE) // PENDIENTE, COMPLETADO, CANCELADO
+  fecha_recibido DateTime?
+  comentarios    String?        @db.Text
+  created_at     DateTime       @default(now())
+  updated_at     DateTime       @updatedAt
+
+  creador   Usuario           @relation("TrasladosCreados", fields: [creador_id], references: [id])
+  recibidor Usuario?          @relation("TrasladosRecibidos", fields: [recibidor_id], references: [id])
+  origen    Sucursal          @relation("SucursalOrigen", fields: [origen_id], references: [id])
+  destino   Sucursal          @relation("SucursalDestino", fields: [destino_id], references: [id])
+  detalles  DetalleTraslado[]
+}
+
+model DetalleTraslado {
+  id          String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  traslado_id String @db.Char(36)
+  lote_id     String @db.Char(36) // Lote de ORIGEN
+  cantidad    Int // Cantidad que se va a mover
+
+  traslado Traslado @relation(fields: [traslado_id], references: [id], onDelete: Cascade)
+  lote     Lote     @relation(fields: [lote_id], references: [id])
+}
+
+// ==============================================================
+// 7. FINANZAS Y VENTAS
+// ==============================================================
+
+model Venta {
+  id                String      @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id        String      @db.Char(36)
+  sucursal_id       String      @db.Char(36)
+  usuario_id        String      @db.Char(36)
+  cliente_id        String?     @db.Char(36)
+  autorizador_id    String?     @db.Char(36)
+  total             Decimal     @db.Decimal(14, 2)
+  total_costo       Decimal     @db.Decimal(14, 2)
+  comentarios       String?     @db.Text
+  motivo_anulacion  String?     @db.Text
+  efectivo_recibido Decimal?    @db.Decimal(14, 2)
+  vuelto            Decimal?    @db.Decimal(14, 2)
+  estado            EstadoVenta @default(PENDIENTE)
+  activo            Boolean     @default(true)
+  metodo_pago       MetodoPago  @default(EFECTIVO)
+  created_at        DateTime    @default(now())
+  updated_at        DateTime    @updatedAt
+
+  negocio      Negocio        @relation(fields: [negocio_id], references: [id])
+  sucursal     Sucursal       @relation(fields: [sucursal_id], references: [id])
+  usuario      Usuario        @relation("VentaVendedor", fields: [usuario_id], references: [id])
+  cliente      Cliente?       @relation("VentaCliente", fields: [cliente_id], references: [id])
+  autorizador  Usuario?       @relation("VentaAutorizador", fields: [autorizador_id], references: [id])
+  detalles     VentaDetalle[]
+  cotizacion   Cotizacion?
+  facturas     Factura[]
+  devoluciones Devolucion[]
+
+  @@map("ventas")
+}
+
+model VentaDetalle {
+  id              String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  venta_id        String   @db.Char(36)
+  lote_id         String?  @db.Char(36)
+  variante_id     String?  @db.Char(36)
+  descripcion     String
+  cantidad        Int
+  precio_unitario Decimal  @db.Decimal(14, 2)
+  costo_unitario  Decimal  @default(0.0000) @db.Decimal(14, 4)
+  activo          Boolean  @default(true)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  venta              Venta               @relation(fields: [venta_id], references: [id], onDelete: Cascade)
+  lote               Lote?               @relation(fields: [lote_id], references: [id])
+  variante           VarianteProducto?   @relation(fields: [variante_id], references: [id])
+  devolucionDetalles DevolucionDetalle[]
+
+  @@index([variante_id])
+  @@map("venta_detalles")
+}
+
+// ==============================================================
+// TABLAS DE FACTURACIÓN (DTE / SAT / FEL)
+// ==============================================================
+
+model Factura {
+  id          String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String  @db.Char(36)
+  sucursal_id String  @db.Char(36)
+  usuario_id  String  @db.Char(36) // Emisor o cajero
+  cliente_id  String? @db.Char(36)
+
+  // Enlaces opcionales al origen comercial/taller
+  venta_id    String? @db.Char(36)
+  servicio_id String? @db.Char(36)
+
+  // Datos fiscales oficiales
+  tipo_dte         TipoDTE @default(FACT)
+  serie            String? @db.VarChar(50)
+  numero_factura   String  @db.VarChar(50)
+  dte_uuid         String? @unique @db.VarChar(100) // Número de autorización SAT
+  dte_sat_xml      String? @db.LongText // XML firmado completo
+  dle_sat_pdf      String? @db.LongText // PDF firmado completo
+  dte_certificador String? @db.VarChar(100)
+  acuse_recibo_sat String? @db.VarChar(255)
+
+  // Datos del receptor en el momento de emisión
+  receptor_nit       String  @default("CF") @db.VarChar(20)
+  receptor_nombre    String  @db.VarChar(255)
+  receptor_direccion String? @db.VarChar(255)
+
+  // Desglose de importes
+  emisor_afiliacion_iva String  @default("GEN") @db.VarChar(10) // "PEQ" o "GEN"
+  subtotal_sin_iva      Decimal @db.Decimal(16, 6) // Base Imponible / Monto Gravable
+  descuento             Decimal @default(0.000000) @db.Decimal(16, 6)
+  porcentaje_impuesto   Decimal @default(0.120000) @db.Decimal(5, 4) // 0.0500 o 0.1200
+  total_impuestos       Decimal @default(0.000000) @db.Decimal(16, 6) // Monto Impuesto (12%)
+  total                 Decimal @db.Decimal(16, 6) // Total general a cobrar
+
+  metodo_pago         MetodoPago    @default(EFECTIVO)
+  estado              EstadoFactura @default(EMITIDA)
+  motivo_anulacion    String?       @db.Text
+  acuse_anulacion     String?       @db.VarChar(255)
+  fecha_emision       DateTime      @default(now())
+  fecha_certificacion DateTime?
+  fecha_anulacion     DateTime?
+  created_at          DateTime      @default(now())
+  updated_at          DateTime      @updatedAt
+
+  // -------------------------------------------------------------------
+  // ENLACE A FACTURA DE ORIGEN (Para cuando esta fila sea una Nota de Crédito)
+  // -------------------------------------------------------------------
+  factura_origen_id String?   @db.Char(36)
+  factura_origen    Factura?  @relation("NotasCreditoDeFactura", fields: [factura_origen_id], references: [id])
+  notas_credito     Factura[] @relation("NotasCreditoDeFactura")
+
+  devoluciones_origen Devolucion[] @relation("FacturaDevolucionOrigen")
+  devolucion_ncre     Devolucion?  @relation("FacturaNotaCreditoGenerada")
+
+  negocio  Negocio   @relation(fields: [negocio_id], references: [id])
+  sucursal Sucursal  @relation(fields: [sucursal_id], references: [id])
+  usuario  Usuario   @relation(fields: [usuario_id], references: [id])
+  cliente  Cliente?  @relation(fields: [cliente_id], references: [id])
+  venta    Venta?    @relation(fields: [venta_id], references: [id])
+  servicio Servicio? @relation(fields: [servicio_id], references: [id])
+
+  detalles FacturaDetalle[]
+
+  @@unique([negocio_id, serie, numero_factura])
+  @@index([negocio_id])
+  @@index([sucursal_id])
+  @@index([dte_uuid])
+  @@map("facturas")
+}
+
+model FacturaDetalle {
+  id         String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  factura_id String @db.Char(36)
+
+  // Referencias polimórficas opcionales a lo que se facturó
+  variante_id            String? @db.Char(36) // Si fue un repuesto de inventario
+  tipo_servicio_id       String? @db.Char(36) // Si fue paquete de servicio estándar
+  servicio_reparacion_id String? @db.Char(36) // Si fue una reparación puntual
+  servicio_custodia_id   String? @db.Char(36) // Si fue cobro por custodia
+
+  tipo_item       TipoItemFactura @default(BIEN) // BIEN o SERVICIO para DTE
+  descripcion     String          @db.VarChar(255)
+  cantidad        Decimal         @default(1.000000) @db.Decimal(12, 6)
+  unidad_medida   String          @default("UNI") @db.VarChar(10) // "UNI", "SER", etc.
+  precio_unitario Decimal         @db.Decimal(16, 6) // Precio con IVA incluido
+  descuento       Decimal         @default(0.000000) @db.Decimal(16, 6)
+  monto_gravable  Decimal         @db.Decimal(16, 6) // Base sin IVA
+  monto_impuesto  Decimal         @db.Decimal(16, 6) // IVA individual
+  total           Decimal         @db.Decimal(16, 6) // Importe total de línea
+
+  factura             Factura             @relation(fields: [factura_id], references: [id], onDelete: Cascade)
+  variante            VarianteProducto?   @relation(fields: [variante_id], references: [id])
+  tipo_servicio       TipoServicio?       @relation(fields: [tipo_servicio_id], references: [id])
+  servicio_reparacion ServicioReparacion? @relation(fields: [servicio_reparacion_id], references: [id])
+  servicio_custodia   ServicioCustodia?   @relation(fields: [servicio_custodia_id], references: [id])
+
+  @@index([factura_id])
+  @@map("factura_detalles")
+}
+
+model PreVenta {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String   @db.Char(36)
+  sucursal_id String   @db.Char(36)
+  usuario_id  String   @db.Char(36)
+  cliente_id  String?  @db.Char(36)
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  negocio    Negocio           @relation(fields: [negocio_id], references: [id])
+  sucursal   Sucursal          @relation(fields: [sucursal_id], references: [id])
+  usuario    Usuario           @relation("PreVentaUsuario", fields: [usuario_id], references: [id])
+  cliente    Cliente?          @relation("PreVentaCliente", fields: [cliente_id], references: [id])
+  detalles   PreVentaDetalle[]
+  cotizacion Cotizacion?
+
+  @@map("pre_ventas")
+}
+
+model PreVentaDetalle {
+  id           String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  pre_venta_id String  @db.Char(36)
+  variante_id  String  @db.Char(36)
+  descripcion  String
+  cantidad     Int
+  precio       Decimal @db.Decimal(14, 2)
+
+  pre_venta PreVenta         @relation(fields: [pre_venta_id], references: [id], onDelete: Cascade)
+  variante  VarianteProducto @relation(fields: [variante_id], references: [id])
+
+  @@map("pre_venta_detalles")
+}
+
+model Devolucion {
+  id          String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String  @db.Char(36)
+  sucursal_id String  @db.Char(36)
+  usuario_id  String  @db.Char(36) // Cajero o encargado que la recibe
+  venta_id    String  @db.Char(36) // Venta de donde vino
+  factura_id  String? @db.Char(36) // Factura FACT de origen (si estaba facturada)
+
+  // Aquí se enlaza la nueva Factura DTE generada como Nota de Crédito:
+  factura_ncre_id String? @unique @db.Char(36)
+
+  // Control comercial y tipo
+  tipo           TipoDevolucion @default(PARCIAL) // "TOTAL" o "PARCIAL"
+  total_devuelto Decimal        @db.Decimal(14, 2) // Total de dinero regresado
+  motivo         String?        @db.Text
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio              Negocio  @relation(fields: [negocio_id], references: [id])
+  sucursal             Sucursal @relation(fields: [sucursal_id], references: [id])
+  usuario              Usuario  @relation("DevolucionesAtendidas", fields: [usuario_id], references: [id])
+  venta                Venta    @relation(fields: [venta_id], references: [id])
+  factura              Factura? @relation("FacturaDevolucionOrigen", fields: [factura_id], references: [id])
+  factura_nota_credito Factura? @relation("FacturaNotaCreditoGenerada", fields: [factura_ncre_id], references: [id])
+
+  detalles DevolucionDetalle[]
+
+  @@index([negocio_id])
+  @@index([venta_id])
+  @@map("devoluciones")
+}
+
+model DevolucionDetalle {
+  id               String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  devolucion_id    String  @db.Char(36)
+  venta_detalle_id String  @db.Char(36)
+  variante_id      String  @db.Char(36)
+  lote_id          String? @db.Char(36)
+  proveedor_id     String? @db.Char(36) // Obtenido del lote para garantías
+
+  cantidad        Int
+  precio_unitario Decimal @db.Decimal(14, 2)
+  subtotal        Decimal @db.Decimal(14, 2)
+
+  // Inspección del producto devuelto
+  estado_producto     EstadoItemDevuelto @default(BUEN_ESTADO) // BUEN_ESTADO o DEFECTUOSO_GARANTIA
+  reingresado_a_stock Boolean            @default(false)
+  motivo_falla        String?            @db.Text
+
+  devolucion    Devolucion       @relation(fields: [devolucion_id], references: [id], onDelete: Cascade)
+  venta_detalle VentaDetalle     @relation(fields: [venta_detalle_id], references: [id])
+  variante      VarianteProducto @relation(fields: [variante_id], references: [id])
+  lote          Lote?            @relation(fields: [lote_id], references: [id])
+  proveedor     Proveedor?       @relation(fields: [proveedor_id], references: [id])
+
+  @@map("devolucion_detalles")
+}
+
+model Cotizacion {
+  id          String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String  @db.Char(36)
+  sucursal_id String  @db.Char(36)
+  usuario_id  String  @db.Char(36) // Recepcionista o vendedor
+  cliente_id  String? @db.Char(36) // Opcional, por si cotizan al público en general
+  vehiculo_id String? @db.Char(36) // Opcional, si va destinado al taller
+
+  correlativo   Int                   @default(1)
+  codigo        String
+  total         Decimal               @db.Decimal(14, 2)
+  fecha_emision DateTime              @default(now())
+  fecha_validez DateTime // Fecha de expiración de precios
+  estado        EstadoCotizacion      @default(PENDIENTE)
+  tipo_destino  TipoDestinoCotizacion @default(VENTA_DIRECTA)
+  terminos      String?               @db.Text
+
+  // Enlaces cuando se convierte a una operación real
+  venta_id    String? @unique @db.Char(36)
+  preventa_id String? @unique @db.Char(36)
+  servicio_id String? @unique @db.Char(36)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  negocio  Negocio   @relation(fields: [negocio_id], references: [id])
+  sucursal Sucursal  @relation(fields: [sucursal_id], references: [id])
+  usuario  Usuario   @relation(fields: [usuario_id], references: [id])
+  cliente  Cliente?  @relation(fields: [cliente_id], references: [id])
+  vehiculo Vehiculo? @relation(fields: [vehiculo_id], references: [id])
+  venta    Venta?    @relation(fields: [venta_id], references: [id])
+  preventa PreVenta? @relation(fields: [preventa_id], references: [id])
+  servicio Servicio? @relation(fields: [servicio_id], references: [id])
+
+  detalles CotizacionDetalle[]
+
+  @@index([negocio_id])
+  @@index([sucursal_id])
+  @@index([estado])
+  @@map("cotizaciones")
+}
+
+model CotizacionDetalle {
+  id            String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  cotizacion_id String @db.Char(36)
+
+  variante_id      String? @db.Char(36) // Si cotiza un repuesto
+  tipo_servicio_id String? @db.Char(36) // Si cotiza paquete de servicio
+  // Nota: Ambos pueden ir nulos si es "mano de obra a medida" o un ítem fuera de inventario
+
+  descripcion     String  @db.VarChar(255)
+  cantidad        Int
+  precio_unitario Decimal @db.Decimal(14, 2)
+  descuento       Decimal @default(0.00) @db.Decimal(14, 2)
+  subtotal        Decimal @db.Decimal(14, 2) // Guardar el subtotal mejora el rendimiento al consultar
+
+  cotizacion    Cotizacion        @relation(fields: [cotizacion_id], references: [id], onDelete: Cascade)
+  variante      VarianteProducto? @relation(fields: [variante_id], references: [id])
+  tipo_servicio TipoServicio?     @relation(fields: [tipo_servicio_id], references: [id])
+
+  @@index([cotizacion_id])
+  @@map("cotizacion_detalles")
+}
+
+model Imagen {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  servicio_id String   @db.Char(36)
+  imagen      String   @db.Text
+  descripcion String?
+  activo      Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  servicio Servicio @relation(fields: [servicio_id], references: [id], onDelete: Cascade)
+
+  @@map("imagenes")
+}
+
+model Banco {
+  id               String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  nombre_comercial String   @unique
+  razon_social     String   @unique
+  activo           Boolean  @default(true)
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  cuentas CuentaBancaria[]
+
+  @@map("bancos")
+}
+
+model Caja {
+  id          String   @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id  String   @db.Char(36)
+  sucursal_id String   @db.Char(36)
+  nombre      String // Ej: "Caja Principal", "Caja Virtual Efectivo"
+  tipo        TipoCaja @default(FISICA)
+  saldo       Decimal  @default(0.00) @db.Decimal(14, 2)
+
+  ip_autorizada    String?  @db.VarChar(45)
+  asociacion_id    String?  @db.Char(36) // Para cajas virtuales asociadas a un usuario o a un negocio externo
+  token_autorizado String?  @db.VarChar(255)
+  activo           Boolean  @default(true)
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  negocio  Negocio  @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  sucursal Sucursal @relation(fields: [sucursal_id], references: [id], onDelete: Cascade)
+
+  // Relaciones para auditoría de movimientos
+  transaccionesOrigen  Transaccion[] @relation("OrigenCaja")
+  transaccionesDestino Transaccion[] @relation("DestinoCaja")
+  corteCajas           CorteCaja[]
+
+  @@map("cajas")
+}
+
+model CuentaBancaria {
+  id                String             @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id        String             @db.Char(36)
+  banco_id          String             @db.Char(36)
+  moneda_id         String?            @db.Char(36)
+  numero_cuenta     String
+  nombre_titular    String
+  tipo              TipoCuentaBancaria @default(MONETARIA)
+  saldo             Decimal            @default(0.00) @db.Decimal(14, 2)
+  saldo_moneda_base Decimal?           @default(0.00) @db.Decimal(14, 2)
+  activo            Boolean            @default(true)
+  created_at        DateTime           @default(now())
+  updated_at        DateTime           @updatedAt
+
+  negocio Negocio @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  banco   Banco   @relation(fields: [banco_id], references: [id])
+
+  // Relación Muchos a Muchos implícita o explícita con sucursales
+  sucursales SucursalCuentaBancaria[]
+
+  transaccionesOrigen  Transaccion[] @relation("OrigenCuenta")
+  transaccionesDestino Transaccion[] @relation("DestinoCuenta")
+  moneda               Moneda?       @relation(fields: [moneda_id], references: [id])
+
+  @@unique([negocio_id, numero_cuenta])
+  @@map("cuentas_bancarias")
+}
+
+// Tabla intermedia explícita para poder asignar una cuenta a varias sucursales
+model SucursalCuentaBancaria {
+  sucursal_id        String     @db.Char(36)
+  cuenta_bancaria_id String     @db.Char(36)
+  metodo_pago        MetodoPago
+  created_at         DateTime   @default(now())
+
+  sucursal        Sucursal       @relation(fields: [sucursal_id], references: [id], onDelete: Cascade)
+  cuenta_bancaria CuentaBancaria @relation(fields: [cuenta_bancaria_id], references: [id], onDelete: Cascade)
+
+  @@id([sucursal_id, cuenta_bancaria_id, metodo_pago])
+  @@map("sucursal_cuentas_bancarias")
+}
+
+model CategoriaTransaccion {
+  id         String         @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String?        @db.Char(36) // null si es una categoría global del sistema
+  nombre     String // Ej: "Pago de Planilla", "Compra de Suministros", "Venta de Repuestos"
+  tipo       TipoMovimiento
+  activo     Boolean        @default(true)
+  created_at DateTime       @default(now())
+  updated_at DateTime       @updatedAt
+
+  negocio       Negocio?      @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+  transacciones Transaccion[]
+
+  @@unique([negocio_id, nombre])
+  @@map("categorias_transaccion")
+}
+
+model Transaccion {
+  id           String  @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id   String  @db.Char(36)
+  sucursal_id  String  @db.Char(36)
+  categoria_id String? @db.Char(36)
+  usuario_id   String  @db.Char(36)
+
+  correlativo Int    @default(1)
+  codigo      String
+
+  tipo_movimiento TipoMovimiento
+  origen_tipo     TipoOrigenTransaccion @default(INGRESO_EGRESO)
+
+  moneda_actual_id  String? @db.Char(36)
+  moneda_id         String  @db.Char(36)
+  monto_original    Decimal @db.Decimal(14, 2)
+  tipo_cambio       Decimal @default(1.000000) @db.Decimal(12, 6)
+  monto_moneda_base Decimal @db.Decimal(14, 2)
+
+  metodo_pago MetodoPago?
+
+  descripcion String? @db.Text
+
+  origen_entidad    TipoEntidadFinanciera?
+  origen_caja_id    String?                @db.Char(36)
+  origen_cuenta_id  String?                @db.Char(36)
+  destino_entidad   TipoEntidadFinanciera?
+  destino_caja_id   String?                @db.Char(36)
+  destino_cuenta_id String?                @db.Char(36)
+
+  fecha_transaccion DateTime @default(now())
+  created_at        DateTime @default(now())
+
+  corte_caja_id String? @db.Char(36)
+
+  negocio       Negocio               @relation(fields: [negocio_id], references: [id])
+  sucursal      Sucursal              @relation(fields: [sucursal_id], references: [id])
+  categoria     CategoriaTransaccion? @relation(fields: [categoria_id], references: [id])
+  usuario       Usuario               @relation("TransaccionesUsuario", fields: [usuario_id], references: [id])
+  moneda        Moneda                @relation(fields: [moneda_id], references: [id])
+  moneda_actual Moneda?               @relation("MonedaActual", fields: [moneda_actual_id], references: [id])
+
+  origen_caja    Caja?           @relation("OrigenCaja", fields: [origen_caja_id], references: [id])
+  origen_cuenta  CuentaBancaria? @relation("OrigenCuenta", fields: [origen_cuenta_id], references: [id])
+  destino_caja   Caja?           @relation("DestinoCaja", fields: [destino_caja_id], references: [id])
+  destino_cuenta CuentaBancaria? @relation("DestinoCuenta", fields: [destino_cuenta_id], references: [id])
+  corte_caja     CorteCaja?      @relation(fields: [corte_caja_id], references: [id])
+
+  @@map("transacciones")
+}
+
+model CorteCaja {
+  id         String @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  caja_id    String @db.Char(36)
+  usuario_id String @db.Char(36) // Quién abre/cierra la caja
+
+  fecha_apertura DateTime  @default(now())
+  fecha_cierre   DateTime?
+
+  saldo_inicial   Decimal @db.Decimal(14, 2) // Con cuánto empezó el turno
+  ventas_efectivo Decimal @default(0.00) @db.Decimal(14, 2) // Suma de ingresos en efectivo
+  otros_ingresos  Decimal @default(0.00) @db.Decimal(14, 2)
+  egresos         Decimal @default(0.00) @db.Decimal(14, 2)
+
+  saldo_esperado Decimal? @db.Decimal(14, 2) // Calculado por el sistema: (inicial + ingresos - egresos)
+  saldo_real     Decimal? @db.Decimal(14, 2) // Lo que el cajero cuenta físicamente
+  diferencia     Decimal? @db.Decimal(14, 2) // Positivo (sobrante), Negativo (faltante)
+
+  estado        EstadoCorte @default(ABIERTO)
+  observaciones String?     @db.Text
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  caja          Caja          @relation(fields: [caja_id], references: [id])
+  usuario       Usuario       @relation(fields: [usuario_id], references: [id])
+  transacciones Transaccion[] // Relación con los movimientos del turno
+
+  @@map("cortes_caja")
+}
+
+model VerificationCode {
+  id         String           @id @default(dbgenerated("(UUID())")) @db.Char(36)
+  negocio_id String           @db.Char(36)
+  email      String           @db.VarChar(255)
+  code       String           @db.VarChar(6)
+  tipo       TipoVerificacion
+  expira_at  DateTime
+  usado      Boolean          @default(false)
+  created_at DateTime         @default(now())
+
+  negocio Negocio @relation(fields: [negocio_id], references: [id], onDelete: Cascade)
+
+  @@index([email, code])
+  @@index([negocio_id])
+  @@map("verification_codes")
+}
+
+// ==============================================================
+// 8. ENUMERACIONES
+// ==============================================================
+
+enum TipoDevolucion {
+  TOTAL
+  PARCIAL
+}
+
+enum EstadoItemDevuelto {
+  BUEN_ESTADO
+  DEFECTUOSO_GARANTIA
+}
+
+enum TipoDTE {
+  FACT // Factura
+  FCAM // Factura cambiaria
+  FPEQ // Factura pequeño contribuyente
+  NCRE // Nota de crédito
+  NDEB // Nota de débito
+}
+
+enum TipoItemFactura {
+  BIEN // Bienes tangibles (repuestos, lubricantes, etc.)
+  SERVICIO // Servicios intangibles (mano de obra, reparaciones, custodias)
+}
+
+enum EstadoFactura {
+  EMITIDA // Creada internamente en el sistema
+  CERTIFICADA // Autorizada por SAT (con UUID y XML oficial)
+  ANULADA // Dejada sin efecto ante SAT
+  ERROR // Fallo de validación
+}
+
+enum ProcedenciaRepuesto {
+  PROPIO
+  CLIENTE
+}
+
+enum EstadoCorte {
+  ABIERTO
+  CERRADO
+}
+
+enum EstadoCotizacion {
+  PENDIENTE
+  ACEPTADA
+  RECHAZADA
+  VENCIDA
+}
+
+enum TipoDestinoCotizacion {
+  VENTA_DIRECTA // Para facturar directo en mostrador
+  TALLER // Para ingresar un vehículo a servicio
+}
+
+enum TipoVerificacion {
+  REGISTRO_USUARIO
+  RECUPERACION_PASSWORD
+  CAMBIO_EMAIL
+}
+
+enum TipoCaja {
+  FISICA
+  EN_LINEA
+}
+
+enum TipoEntidadFinanciera {
+  CAJA
+  CUENTA
+}
+
+enum TipoMovimiento {
+  INGRESO
+  EGRESO
+  TRANSFERENCIA
+}
+
+enum TipoOrigenTransaccion {
+  VENTA
+  SERVICIO
+  INGRESO_EGRESO
+  MOVIMIENTO_INTERNO
+}
+
+enum TipoCuentaBancaria {
+  MONETARIA
+  AHORRO
+  PLANILLA
+  CORRIENTE
+  PLAZO_FIJO
+}
+
+enum MetodoPago {
+  EFECTIVO
+  TARJETA
+  TRANSFERENCIA
+  OTRO
+}
+
+enum EstadoCita {
+  PENDIENTE
+  CONFIRMADA
+  EN_TALLER
+  CANCELADA
+  NO_ASISTIO
+}
+
+enum EstadoServicioVehiculo {
+  DISPONIBLE
+  RECEPCION
+  EN_SERVICIO
+  EN_PRUEBAS
+  EN_DIAGNOSTICO
+  ESPERA_REPUESTOS
+  EN_REPARACION
+  EN_CUSTODIA
+  LISTO_ENTREGA
+  FINALIZADO
+  CANCELADO
+}
+
+enum EstadoVenta {
+  PENDIENTE
+  COMPLETADA
+  ANULADA
+}
+
+enum EstadoChecklist {
+  OPTIMO
+  REGULAR
+  REQUIERE_CAMBIO
+  NO_APLICA
+}
+
+enum EstadoTraslado {
+  PENDIENTE
+  COMPLETADO
+  CANCELADO
+}
+
+enum ServicioTipo {
+  VEHICULO
+}
