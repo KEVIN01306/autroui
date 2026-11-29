@@ -32,11 +32,11 @@ export default defineConfig({
   },
   integrations: [sitemap({
     i18n: {
-      defaultLocale: 'es',
-      locales: {
-        en: 'en',
-        es: 'es',
-      },
+      defaultLocale: routingConfig.defaultLocale,
+      locales: Object.keys(LANGUAGES).reduce((acc, key) => {
+        acc[key] = key;
+        return acc;
+      },/** @type {Record<string, string>} */({})),
     },
     changefreq: 'weekly',
     priority: 0.7,
