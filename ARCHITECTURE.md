@@ -133,5 +133,11 @@ Componentes/Secciones en src/components/.
 Vista final en src/pages/[lang]/.
 Calidad de Código: Escribe código TypeScript seguro, limpio y fuertemente tipado.
 
+si se quiere cambiar a un lenguaje por default es decir que al poner la raiz del proyecto tudominio.com/ y quieres que por defult sea "es" debes ir al routing.config.ts, aqui podras colcoar useSource:true esto hara que se active el prefijo por defult y para colocar el lenguaje debes usar el  defaultLocale: "es" puedes cambiarlo al lenguaje que prefieras,
+
+export const routingConfig: RoutingConfig = {
+  useSource: false,
+  defaultLocale: 'en',
+};
 
 comando para inciar: npm create astro@latest -- --template KEVIN01306/autroui

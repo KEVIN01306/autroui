@@ -8,6 +8,7 @@ import sitemap from '@astrojs/sitemap';
 import { LANGUAGES } from './src/i18n/config.i18n';
 
 import { getAllSitemapUrls } from './src/utils/seo/sitemapUrls.ts';
+import { routingConfig } from './src/i18n/routing.config.ts';
 
 const uniqueUrls = getAllSitemapUrls();
 
@@ -22,15 +23,14 @@ export default defineConfig({
 
   adapter: cloudflare(),
   i18n: {
-    defaultLocale: 'es',
+    defaultLocale: routingConfig.defaultLocale,
     locales: Object.keys(LANGUAGES),
-    routing: {
+    routing: routingConfig.useSource ? 'manual' : {
       prefixDefaultLocale: true,
-      fallbackType: 'redirect',
       redirectToDefaultLocale: true,
-    }
+    },
   },
-    integrations: [sitemap({
+  integrations: [sitemap({
     i18n: {
       defaultLocale: 'es',
       locales: {
